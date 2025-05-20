@@ -1,92 +1,161 @@
 ﻿#include "include/commands.h"
 #include "include/terminal.h"
+#include "include/keyboard.h"
 #include "include/string.h"
 
-// Versione del sistema operativo
-const char* VISION_VERSION = "0.1 Beta";
+// Definizione versione del sistema
+const char* VISION_VERSION = "0.1.0";
 
-// Esegue il comando inserito
-void execute_command(const char* command) {
-    // Salva il colore originale
-    uint8_t original_color = terminal_color;
+// Variabile esterna per la modalità terronia (definita in kernel.c)
+extern bool terronia_mode;
+
+// Comandi disponibili
+static const char* available_commands[] = {
+    "help", "clear", "version", "layout", "terronia"
+};
+
+// Numero di comandi disponibili
+static const int num_commands = sizeof(available_commands) / sizeof(char*);
+
+// Stampa i layout disponibili
+void print_available_layouts(void) {
+    terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK));
+    print("Layout di tastiera disponibili:\n");
     
-    // Comando vuoto
-    if (strlen(command) == 0) {
+    for (int i = 0; i < KB_LAYOUT_COUNT; i++) {
+        print(" - ");
+        print(keyboard_get_layout_name(i));
+        print("\n");
+    }
+    
+    print("\nUsa il comando 'layout NOME' per cambiare layout.\n");
+    print("Oppure premi Ctrl+Alt+L per cambiare ciclicamente.\n");
+    
+    terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK));
+}
+
+// Funzione per mostrare l'aiuto
+void show_help(void) {
+    terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK));
+    print("Comandi disponibili:\n");
+    print(" - help     : mostra questo messaggio\n");
+    print(" - clear    : pulisce lo schermo\n");
+    print(" - version  : mostra la versione del sistema\n");
+    print(" - layout   : mostra o imposta il layout della tastiera\n");
+    print(" - terronia : attiva/disattiva la modalità terronia\n");
+    terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK));
+}
+
+// Funzione per pulire lo schermo
+void clear_screen(void) {
+    terminal_initialize();
+}
+
+// Funzione per mostrare la versione
+void show_version(void) {
+    terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_MAGENTA, VGA_COLOR_BLACK));
+    print("Vision OS versione ");
+    print(VISION_VERSION);
+    print("\n");
+    terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK));
+}
+
+// Funzione per gestire il comando layout
+void handle_layout_command(const char* args) {
+    if (args == NULL || *args == '\0') {
+        // Mostra il layout attuale
+        print("Layout tastiera attuale: ");
+        print(keyboard_get_layout_name(keyboard_get_current_layout()));
+        print("\n");
+        print_available_layouts();
         return;
     }
     
-    if (strcmp(command, "vision --help") == 0) {
-        terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK));
-        print("Comandi disponibili:\n");
-        print("  help           - Mostra questo messaggio di aiuto\n");
-        print("  version        - Mostra la versione del sistema operativo\n");
-        print("  clear          - Pulisci lo schermo\n");
-        print("  color          - Cambia il colore del testo (color <num>)\n");
-        print("  echo <testo>   - Mostra il testo specificato\n");
-        print("  vision --help  - Mostra informazioni sul sistema\n");
-    }
-    // Comando 'version'
-    else if (strcmp(command, "vision --version") == 0) {
-        terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK));
-        print("Vision OS versione ");
-        print(VISION_VERSION);
-        print("\n");
-    }
-    // Comando 'clear'
-    else if (strcmp(command, "clear") == 0) {
-        terminal_initialize();
-    }
-    // Comando per cambiare colore: 'color <num>'
-    else if (starts_with(command, "vision --color ")) {
-        // Estrai il numero del colore (es. "color 2" -> 2)
-        int color_num = command[14] - '0';
-        if (color_num >= 0 && color_num <= 15) {
-            terminal_set_color(vga_entry_color(color_num, VGA_COLOR_BLACK));
-            print("Colore cambiato!\n");
-        } else {
-            terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK));
-            print("Errore: numero di colore non valido (0-15)\n");
+    // Cerca il layout richiesto
+    keyboard_layout_t selected_layout = KB_LAYOUT_COUNT; // Valore non valido
+    
+    for (int i = 0; i < KB_LAYOUT_COUNT; i++) {
+        if (strcmp(args, keyboard_get_layout_name(i)) == 0) {
+            selected_layout = i;
+            break;
         }
     }
-    // Comando 'echo'
-    else if (starts_with(command, "vision --echo ")) {
-        // Estrai il testo dopo "vision --echo "
-        const char* text = command + 14;
-        print(text);
+    
+    if (selected_layout < KB_LAYOUT_COUNT) {
+        // Layout trovato, impostalo
+        keyboard_set_layout(selected_layout);
+        print("Layout tastiera impostato a: ");
+        print(keyboard_get_layout_name(selected_layout));
         print("\n");
+    } else {
+        // Layout non trovato
+        terminal_set_color(vga_entry_color(VGA_COLOR_RED, VGA_COLOR_BLACK));
+        print("Layout non valido: ");
+        print(args);
+        print("\n");
+        print_available_layouts();
+        terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK));
     }
-    // Comando 'vision --help'
-    else if (strcmp(command, "vision --info") == 0) {
-        terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK));
-        print("=== Vision OS ===\n");
-        print("Un sistema operativo minimalista per architettura x86_64.\n\n");
-        
-        print("Versione: ");
-        print(VISION_VERSION);
-        print("\n\n");
-        
-        print("Caratteristiche:\n");
-        print("- Kernel scritto in C\n");
-        print("- Supporto per tastiera PS/2 di base\n");
-        print("- Shell di comandi minimalista\n");
-        print("- Output testuale in modalità VGA\n");
-        print("- Supporto per caratteri UTF-8\n\n");
-        
-        print("Uso: Digitare 'help' per vedere i comandi disponibili\n");
-    }
-    // Comando 'utf8-test'
-    else if (strcmp(command, "vision --utf8-test") == 0) {
-        terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK));
-        print("Test UTF-8: è ò à ù ì € ß Ä Ö Ü ñ\n");
-    }
-    // Comando non riconosciuto
-    else {
-        terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK));
-        print("Comando non riconosciuto: ");
-        print(command);
-        print("\nDigitare 'help' per vedere i comandi disponibili.\n");
+}
+
+// Funzione per gestire la modalità terronia
+void toggle_terronia(void) {
+    terronia_mode = !terronia_mode;
+    
+    if (terronia_mode) {
+        terminal_set_color(vga_entry_color(VGA_COLOR_GREEN, VGA_COLOR_BLACK));
+        print("Modalità terronia attivata! Uè uè!\n");
+        keyboard_set_layout(KB_LAYOUT_IT);
+        print("Layout tastiera impostato automaticamente a: ");
+        print(keyboard_get_layout_name(keyboard_get_current_layout()));
+        print("\n");
+    } else {
+        terminal_set_color(vga_entry_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK));
+        print("Modalità terronia disattivata.\n");
     }
     
-    // Ripristina il colore originale
-    terminal_set_color(original_color);
+    terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK));
+}
+
+// Esegue un comando
+void execute_command(const char* command) {
+    if (strcmp(command, "") == 0) {
+        // Comando vuoto, non fare nulla
+        return;
+    }
+    
+    // Parsing del comando e degli argomenti
+    char cmd[80] = {0};
+    const char* args = NULL;
+    
+    int i = 0;
+    while (command[i] && command[i] != ' ' && i < 79) {
+        cmd[i] = command[i];
+        i++;
+    }
+    cmd[i] = '\0';
+    
+    if (command[i] == ' ') {
+        args = &command[i + 1];
+    }
+    
+    // Esegui il comando appropriato
+    if (strcmp(cmd, "help") == 0) {
+        show_help();
+    } else if (strcmp(cmd, "clear") == 0) {
+        clear_screen();
+    } else if (strcmp(cmd, "version") == 0) {
+        show_version();
+    } else if (strcmp(cmd, "layout") == 0) {
+        handle_layout_command(args);
+    } else if (strcmp(cmd, "terronia") == 0) {
+        toggle_terronia();
+    } else {
+        // Comando non riconosciuto
+        terminal_set_color(vga_entry_color(VGA_COLOR_RED, VGA_COLOR_BLACK));
+        print("Comando non riconosciuto: ");
+        print(cmd);
+        print("\nDigita 'help' per vedere i comandi disponibili.\n");
+        terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK));
+    }
 }

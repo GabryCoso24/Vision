@@ -11,6 +11,30 @@ size_t terminal_row;
 size_t terminal_column;
 uint8_t terminal_color;
 
+// Funzioni per il cursore hardware VGA
+void update_cursor(void) {
+    uint16_t pos = terminal_row * VGA_WIDTH + terminal_column;
+    
+    // Porta di comando e dati per il controller VGA
+    outb(0x3D4, 14);                  // Registro alto del cursore
+    outb(0x3D5, (uint8_t)(pos >> 8)); // Byte alto della posizione
+    outb(0x3D4, 15);                  // Registro basso del cursore
+    outb(0x3D5, (uint8_t)pos);        // Byte basso della posizione
+}
+
+// Inizializza il cursore VGA
+void init_cursor(void) {
+    // Imposta le dimensioni del cursore (start line e end line)
+    outb(0x3D4, 0x0A);
+    outb(0x3D5, (inb(0x3D5) & 0xC0) | 14); // Start line (0-15): più alto = cursore più basso
+    
+    outb(0x3D4, 0x0B);
+    outb(0x3D5, (inb(0x3D5) & 0xE0) | 15); // End line (0-15): 15 è il fondo
+    
+    // Aggiorna la posizione iniziale
+    update_cursor();
+}
+
 // Funzioni per la gestione del terminale
 uint8_t vga_entry_color(enum vga_color fg, enum vga_color bg) {
     return fg | bg << 4;
@@ -20,7 +44,7 @@ uint16_t vga_entry(unsigned char c, uint8_t color) {
     return (uint16_t) c | (uint16_t) color << 8;
 }
 
-// Inizializza il terminale
+// Modifica la funzione terminal_initialize in terminal.c
 void terminal_initialize(void) {
     terminal_row = 0;
     terminal_column = 0;
@@ -31,6 +55,9 @@ void terminal_initialize(void) {
             vga_buffer[index] = vga_entry(' ', terminal_color);
         }
     }
+    
+    // Inizializza il cursore hardware
+    init_cursor();
 }
 
 // Imposta il colore del terminale
@@ -64,6 +91,7 @@ void terminal_newline(void) {
         }
         terminal_row = (size_t)VGA_HEIGHT - 1;
     }
+	update_cursor();
 }
 
 // Scrive un carattere
@@ -76,6 +104,7 @@ void terminal_putchar(char c) {
             terminal_newline();
         } else {
             terminal_column++;
+			update_cursor();
         }
     }
 }
