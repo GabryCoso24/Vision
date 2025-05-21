@@ -68,6 +68,7 @@ void kernel_main() {
             index--;
             terminal_column--;
             terminal_putentryat(' ', terminal_color, terminal_column, terminal_row);
+			update_cursor();
         } else if (index < 79 && c >= 32 && c <= 126) {
             buffer[index++] = c;
             terminal_putchar(c);

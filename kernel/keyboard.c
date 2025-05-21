@@ -88,11 +88,11 @@ static const char us_layout_shift[128] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
-// Layout IT senza modificatori
+// Layout IT senza modificatori - CORRETTO
 static const char it_layout_normal[128] = {
     0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', 'i', '\b', '\t',
     'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 'e', '+', '\n', 0,
-    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'o', '\'', '\\', 0, 'u',
+    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'o', 'a', '\\', 0, 'u',  // 'a' anziché '\'' nella posizione 40
     'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' ', 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -100,11 +100,11 @@ static const char it_layout_normal[128] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
-// Layout IT con SHIFT
+// Layout IT con SHIFT - CORRETTO 
 static const char it_layout_shift[128] = {
-    0, 27, '!', '"', 0xA3, '$', '%', '&', '/', '(', ')', '=', '?', '^', '\b', '\t', // Changed '£' to 0xA3 (Latin-1)
+    0, 27, '!', '"', 0xA3, '$', '%', '&', '/', '(', ')', '=', '?', '^', '\b', '\t',
     'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 'E', '*', '\n', 0,
-    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'O', '"', '|', 0, 'U',
+    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'O', 'A', '|', 0, 'U',  // 'A' anziché '"' nella posizione 40
     'Z', 'X', 'C', 'V', 'B', 'N', 'M', ';', ':', '_', 0, '*', 0, ' ', 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -292,8 +292,25 @@ void handle_special_keys(uint8_t scancode, bool is_keydown) {
 // Converte uno scancode nel carattere corrispondente usando il layout attuale
 char scancode_to_ascii(uint8_t scancode) {
     // Verifica se è un carattere valido
+        // Verifica se è un carattere valido
     if (scancode >= 128)
         return 0;
+
+    // Determina se usare il layout normale o shift in base ai modificatori
+    bool use_shift = modifiers.shift_pressed ^ modifiers.caps_lock;
+
+    // CASO SPECIALE: Gestione del conflitto per il tasto 'a' nel layout italiano
+    // Se il layout è italiano e scancode è 0x1E (tasto 'a')
+    if (current_layout == KB_LAYOUT_IT && scancode == 0x1E) {
+        // Se Alt è premuto, trattiamo come 'à' (carattere UTF-8)
+        if (modifiers.alt_pressed) {
+            return use_shift ? 'A' : 'a';  // Semplificazione: torniamo solo a/A per ora
+        } else {
+            // Altrimenti, è una normale 'a/A'
+            return use_shift ? 'A' : 'a';
+        }
+    }
+
 
     // Verifica se il carattere è un carattere UTF-8 speciale per il layout corrente
     // Note: This function is named scancode_to_ascii but attempts UTF-8 mapping.
@@ -306,9 +323,6 @@ char scancode_to_ascii(uint8_t scancode) {
             // Returning '?' as a placeholder for non-ASCII characters.
             return '?';
     }
-
-    // Determina se usare il layout normale o shift in base ai modificatori
-    bool use_shift = modifiers.shift_pressed ^ modifiers.caps_lock;
 
     // Seleziona il layout corretto in base al layout attuale e a shift
     const char* layout;

@@ -44,5 +44,6 @@ void terminal_putentryat(char c, uint8_t color, size_t x, size_t y);
 void terminal_newline(void);
 void terminal_putchar(char c);
 void print(const char* str);
+void update_cursor(void);
 
 #endif // TERMINAL_H

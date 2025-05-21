@@ -9,14 +9,6 @@ const char* VISION_VERSION = "0.1.0";
 // Variabile esterna per la modalità terronia (definita in kernel.c)
 extern bool terronia_mode;
 
-// Comandi disponibili
-static const char* available_commands[] = {
-    "help", "clear", "version", "layout", "terronia"
-};
-
-// Numero di comandi disponibili
-static const int num_commands = sizeof(available_commands) / sizeof(char*);
-
 // Stampa i layout disponibili
 void print_available_layouts(void) {
     terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK));

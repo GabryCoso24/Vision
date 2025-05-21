@@ -1,5 +1,6 @@
 ﻿#include "include/terminal.h"
 #include "include/utf8.h"
+#include "include/keyboard.h"
 
 // VGA text mode buffer e costanti
 volatile uint16_t* vga_buffer = (volatile uint16_t*)0xB8000;
@@ -95,16 +96,33 @@ void terminal_newline(void) {
 }
 
 // Scrive un carattere
+// Modifica alla funzione terminal_putchar
 void terminal_putchar(char c) {
     if (c == '\n') {
         terminal_newline();
-    } else {
+    } 
+ 	else if (c == '\b' || c == 127) {  // Gestione del backspace (127 è DEL in ASCII)
+        if (terminal_column > 0) {
+            terminal_column--;
+            terminal_putentryat(' ', terminal_color, terminal_column, terminal_row);
+            update_cursor();
+        } 
+        else if (terminal_row > 0) {
+            // Se siamo all'inizio di una riga (ma non della prima riga),
+            // torniamo alla fine della riga precedente
+            terminal_row--;
+            terminal_column = (size_t)VGA_WIDTH - 1;
+            terminal_putentryat(' ', terminal_color, terminal_column, terminal_row);
+            update_cursor();
+        }
+    }
+    else {
         terminal_putentryat(c, terminal_color, terminal_column, terminal_row);
         if (terminal_column + 1 >= (size_t)VGA_WIDTH) {
             terminal_newline();
         } else {
             terminal_column++;
-			update_cursor();
+            update_cursor();
         }
     }
 }
