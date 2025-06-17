@@ -8,6 +8,8 @@
 #include "include/string.h"
 #include "include/utf8.h"
 #include "include/commands.h"
+#include "include/filesystem.h"
+#include "include/kmalloc.h"
 
 // Definizioni per intestazione Multiboot (Multiboot 1 standard)
 #define MULTIBOOT_MAGIC 0x1BADB002
@@ -28,9 +30,13 @@ bool terronia_mode = false;
 void kernel_main() {
     // Inizializza il terminale
     terminal_initialize();
-    
+
+    kmem_init(); // Inizializza il gestore di memoria
+
+    fs_init(); // Inizializza il filesystem
+
     // Imposta il layout predefinito della tastiera (US)
-    keyboard_set_layout(KB_LAYOUT_US);
+    keyboard_set_layout(KB_LAYOUT_IT);
     
     // Messaggio di benvenuto
     terminal_set_color(vga_entry_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK));

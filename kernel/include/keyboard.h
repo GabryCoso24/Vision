@@ -4,6 +4,13 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+// Define CTRL_KEY macro
+#define CTRL_KEY(k) ((k) & 0x1f)
+
+char keyboard_getchar(void);
+uint8_t keyboard_read_scancode(void);
+
+
 // Identificatori dei layout di tastiera supportati
 typedef enum {
     KB_LAYOUT_US = 0,

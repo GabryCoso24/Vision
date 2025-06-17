@@ -2,6 +2,8 @@
 #include "include/terminal.h"
 #include "include/keyboard.h"
 #include "include/string.h"
+#include "include/filesystem.h"
+#include "include/editor.h"
 
 // Definizione versione del sistema
 const char* VISION_VERSION = "0.1.0";
@@ -142,6 +144,71 @@ void execute_command(const char* command) {
         handle_layout_command(args);
     } else if (strcmp(cmd, "terronia") == 0) {
         toggle_terronia();
+    } else if (strcmp(cmd, "ls") == 0) {
+        fs_list_directory(args);
+    } else if (strcmp(cmd, "cd") == 0) {
+        if (!args) {
+            print("Specificare una directory\n");
+            return;
+        }
+        if (!fs_change_directory(args)) {
+            print("Directory non trovata: ");
+            print(args);
+            print("\n");
+        }
+    } else if (strcmp(cmd, "pwd") == 0) {
+        print(fs_get_current_path());
+        print("\n");
+    } else if (strcmp(cmd, "mkdir") == 0) {
+        if (!args) {
+            print("Specificare un nome per la directory\n");
+            return;
+        }
+        if (!fs_create_file(args, true)) {
+            print("Impossibile creare la directory\n");
+        }
+    } else if (strcmp(cmd, "touch") == 0) {
+        if (!args) {
+            print("Specificare un nome per il file\n");
+            return;
+        }
+        if (!fs_create_file(args, false)) {
+            print("Impossibile creare il file\n");
+        }
+    } else if (strcmp(cmd, "edit") == 0) {
+        if (!args) {
+            print("Specificare un nome file\n");
+            return;
+        }
+        editor_open(args);
+        
+        char c;
+        bool quit = false;
+        while (!quit) {
+            c = keyboard_getchar();
+            if (c == CTRL_KEY('q')) {
+                editor_handle_input(c);  // Lascia che l'editor gestisca l'uscita
+                // Assume editor_handle_input handles quitting; exit loop after 'q'
+                quit = true;
+            } else if (c) {
+                editor_handle_input(c);
+            }
+        }
+    } else if (strcmp(cmd, "cat") == 0) {
+        if (!args) {
+            print("Specificare un nome file\n");
+            return;
+        }
+        uint8_t buffer[MAX_FILE_SIZE];
+        size_t size;
+        if (fs_read_file(args, buffer, &size)) {
+            for (size_t i = 0; i < size; i++) {
+                terminal_putchar(buffer[i]);
+            }
+            print("\n");
+        } else {
+            print("Errore nella lettura del file\n");
+        }
     } else {
         // Comando non riconosciuto
         terminal_set_color(vga_entry_color(VGA_COLOR_RED, VGA_COLOR_BLACK));
