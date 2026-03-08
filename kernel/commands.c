@@ -192,6 +192,17 @@ static size_t extract_quoted_string(const char* line, char* out, size_t out_size
     return len;
 }
 
+/**
+ * @brief Check if character at position i in clean[] is part of a longer operator
+ * Used to avoid matching '<' when the actual operator is '<='
+ */
+static bool is_compound_op_prefix(const char* clean, int i, char single_op) {
+    if (single_op == '<' || single_op == '>' || single_op == '=' || single_op == '!') {
+        if (clean[i + 1] == '=') return true;
+    }
+    return false;
+}
+
 static bool c_eval_expr(c_interp_t* interp, const char* expr, int32_t* result) {
     if (!expr || *expr == '\0') return false;
     
@@ -214,19 +225,43 @@ static bool c_eval_expr(c_interp_t* interp, const char* expr, int32_t* result) {
         return false;
     }
     
+    // Operators listed in order of LOWEST to HIGHEST precedence.
+    // We search right-to-left so that the rightmost lowest-precedence
+    // operator becomes the root of the expression tree (correct for
+    // left-associative evaluation).
     const char* ops[] = {"||", "&&", "==", "!=", "<=", ">=", "<", ">", "+", "-", "*", "/", "%"};
     const int op_count = 13;
     
     for (int op_idx = 0; op_idx < op_count; op_idx++) {
         const char* op = ops[op_idx];
+        size_t op_len = strlen(op);
         
         for (int i = (int)strlen(clean) - 1; i >= 0; i--) {
-            if (c_strncmp(&clean[i], op, strlen(op)) == 0) {
+            if (c_strncmp(&clean[i], op, op_len) == 0) {
+
+                // FIX 1: skip single-char ops that are actually the start of
+                // a two-char operator (e.g. '<' inside '<=', '>' inside '>=',
+                // '=' inside '==', '!' inside '!=').
+                if (op_len == 1 && is_compound_op_prefix(clean, i, op[0])) {
+                    continue;
+                }
+
+                // FIX 2: don't treat the leading '-' of a negative literal as
+                // a binary minus (e.g. the '-' in "-5" at position 0).
+                if (op[0] == '-' && op_len == 1 && i == 0) {
+                    continue;
+                }
+
+                // FIX 3: make sure there is actually a left-hand side.
+                if (i == 0) {
+                    continue;
+                }
+
                 char left_part[128], right_part[128];
                 
                 strncpy(left_part, clean, i);
                 left_part[i] = '\0';
-                strncpy(right_part, &clean[i + strlen(op)], sizeof(right_part) - 1);
+                strncpy(right_part, &clean[i + op_len], sizeof(right_part) - 1);
                 right_part[sizeof(right_part) - 1] = '\0';
                 
                 if (*left_part && *right_part) {
@@ -527,6 +562,95 @@ static int exec_getchar(void) {
     return (int)c;
 }
 
+/**
+ * @brief Execute a single statement inside loop/if bodies.
+ * Extracted to avoid code duplication between while, for, and if handlers.
+ */
+static void exec_statement(c_interp_t* interp, const char* stmt) {
+    if (!stmt || !*stmt) return;
+
+    if (starts_with(stmt, "printf(")) {
+        exec_printf(interp, stmt);
+    } else if (starts_with(stmt, "puts(")) {
+        exec_puts(interp, stmt);
+    } else if (starts_with(stmt, "echo(")) {
+        exec_puts(interp, stmt);
+    } else if (starts_with(stmt, "scanf(")) {
+        exec_scanf(interp, stmt);
+    } else if (starts_with(stmt, "int ") || starts_with(stmt, "char ")) {
+        // Variable declaration inside body
+        const char* p = starts_with(stmt, "int ") ? stmt + 4 : stmt + 5;
+        char var_name[32];
+        size_t name_len = c_extract_ident(p, var_name, sizeof(var_name));
+        c_variable_t* var = c_get_var(interp, var_name);
+        if (var) {
+            p += name_len;
+            while (*p && (*p == ' ' || *p == '\t')) p++;
+            if (*p == '=') {
+                p++;
+                while (*p && (*p == ' ' || *p == '\t')) p++;
+                char expr[128];
+                size_t expr_len = 0;
+                while (*p && *p != ';' && expr_len < sizeof(expr) - 1) {
+                    expr[expr_len++] = *p++;
+                }
+                expr[expr_len] = '\0';
+                int32_t val = 0;
+                if (c_eval_expr(interp, expr, &val)) {
+                    var->value = val;
+                }
+            }
+        }
+    } else if (strchr(stmt, '=')) {
+        char var_name[32];
+        size_t name_len = c_extract_ident(stmt, var_name, sizeof(var_name));
+        if (name_len == 0) return;
+
+        const char* p = stmt + name_len;
+        while (*p && (*p == ' ' || *p == '\t')) p++;
+
+        if (*p == '=' && *(p + 1) != '=') {
+            // Simple assignment: var = expr
+            p++;
+            while (*p && (*p == ' ' || *p == '\t')) p++;
+            char expr[128];
+            size_t expr_len = 0;
+            while (*p && *p != ';' && expr_len < sizeof(expr) - 1) {
+                expr[expr_len++] = *p++;
+            }
+            expr[expr_len] = '\0';
+            c_variable_t* var = c_get_var(interp, var_name);
+            if (var) {
+                int32_t val = 0;
+                if (c_eval_expr(interp, expr, &val)) {
+                    var->value = val;
+                }
+            }
+        } else if ((*p == '+' || *p == '-' || *p == '*' || *p == '/') && *(p + 1) == '=') {
+            // Compound assignment: var += expr, var -= expr, etc.
+            char op = *p;
+            p += 2;
+            while (*p && (*p == ' ' || *p == '\t')) p++;
+            char expr[128];
+            size_t expr_len = 0;
+            while (*p && *p != ';' && expr_len < sizeof(expr) - 1) {
+                expr[expr_len++] = *p++;
+            }
+            expr[expr_len] = '\0';
+            c_variable_t* var = c_get_var(interp, var_name);
+            if (var) {
+                int32_t val = 0;
+                if (c_eval_expr(interp, expr, &val)) {
+                    if (op == '+') var->value += val;
+                    else if (op == '-') var->value -= val;
+                    else if (op == '*') var->value *= val;
+                    else if (op == '/') var->value = (val != 0) ? (var->value / val) : 0;
+                }
+            }
+        }
+    }
+}
+
 static void run_c_script(const uint8_t* data, size_t size) {
     #define MAX_LINES 200
     #define MAX_LINE_LEN 128
@@ -623,7 +747,7 @@ static void run_c_script(const uint8_t* data, size_t size) {
                         var->value = val;
                     }
                 }
-            } else if (*p != '=' && *(p+1) == '=') {
+            } else if ((*p == '+' || *p == '-' || *p == '*' || *p == '/') && *(p+1) == '=') {
                 // Compound assignment (+=, -=, etc.)
                 char op = *p;
                 p += 2;
@@ -766,10 +890,7 @@ static void run_c_script(const uint8_t* data, size_t size) {
                             stmt_copy[sizeof(stmt_copy) - 1] = '\0';
                             char* stmt = trim_in_place(stmt_copy);
                             if (!*stmt || stmt[0] == '#' || strcmp(stmt, "{") == 0 || strcmp(stmt, "}") == 0) continue;
-                            
-                            if (starts_with(stmt, "printf(")) exec_printf(&interp, stmt);
-                            else if (starts_with(stmt, "puts(")) exec_puts(&interp, stmt);
-                            else if (starts_with(stmt, "echo(")) exec_puts(&interp, stmt);
+                            exec_statement(&interp, stmt);
                         }
                     }
                     
@@ -779,7 +900,6 @@ static void run_c_script(const uint8_t* data, size_t size) {
         }
         // while loop
         else if (starts_with(clean, "while(") || starts_with(clean, "while (")) {
-            print("[DEBUG] Found while loop!\n");
             // Extract condition
             const char* cond_start = strchr(clean, '(');
             const char* cond_end = cond_start ? strchr(cond_start, ')') : NULL;
@@ -791,11 +911,7 @@ static void run_c_script(const uint8_t* data, size_t size) {
                 strncpy(cond, cond_start + 1, cond_len);
                 cond[cond_len] = '\0';
                 
-                print("[DEBUG] Condition: ");
-                print(cond);
-                print("\n");
-                
-                // Find body - check if { is on the same line first
+                // Find body
                 int body_start = -1, body_end = -1;
                 int brace_depth = 0;
                 int search_start = line_idx;
@@ -804,11 +920,9 @@ static void run_c_script(const uint8_t* data, size_t size) {
                 const char* after_paren = cond_end + 1;
                 while (*after_paren && (*after_paren == ' ' || *after_paren == '\t')) after_paren++;
                 if (*after_paren == '{') {
-                    // Brace on same line, body starts next line
                     body_start = line_idx + 1;
                     brace_depth = 1;
                     search_start = line_idx + 1;
-                    print("[DEBUG] Opening brace on same line\n");
                 }
                 
                 for (int j = search_start; j < line_count; j++) {
@@ -830,99 +944,21 @@ static void run_c_script(const uint8_t* data, size_t size) {
                     }
                 }
                 
-                print("[DEBUG] body_start=");
-                print_int(body_start);
-                print(" body_end=");
-                print_int(body_end);
-                print("\n");
-                
                 if (body_start != -1 && body_end != -1) {
-                    print("[DEBUG] Entering while execution\n");
-                    // DEBUG: Print condition and variable value
-                    c_variable_t* debug_var = c_get_var(&interp, "x");
-                    print("[DEBUG] while condition: ");
-                    print(cond);
-                    print(" | x=");
-                    if (debug_var) {
-                        print_int(debug_var->value);
-                    } else {
-                        print("null");
-                    }
-                    print("\n");
-                    
                     int iterations = 0;
                     while (iterations < MAX_ITERATIONS) {
                         int32_t result = 0;
-                        bool eval_ok = c_eval_expr(&interp, cond, &result);
-                        
-                        // DEBUG: Print evaluation result
-                        print("[DEBUG] eval_ok=");
-                        print_int(eval_ok ? 1 : 0);
-                        print(" result=");
-                        print_int(result);
-                        print("\n");
-                        
-                        if (!eval_ok || result == 0) {
+                        if (!c_eval_expr(&interp, cond, &result) || result == 0) {
                             break;
                         }
                         
                         for (int body_line = body_start; body_line < body_end; body_line++) {
-                            // Make a copy of the line to avoid modifying original
                             char stmt_copy[MAX_LINE_LEN];
                             strncpy(stmt_copy, lines[body_line], sizeof(stmt_copy) - 1);
                             stmt_copy[sizeof(stmt_copy) - 1] = '\0';
                             char* stmt = trim_in_place(stmt_copy);
-                            if (!*stmt || stmt[0] == '#') continue;
-                            
-                            if (starts_with(stmt, "printf(")) {
-                                exec_printf(&interp, stmt);
-                            } else if (starts_with(stmt, "puts(")) {
-                                exec_puts(&interp, stmt);
-                            } else if (starts_with(stmt, "echo(")) {
-                                exec_puts(&interp, stmt);
-                            } else if (starts_with(stmt, "scanf(")) {
-                                exec_scanf(&interp, stmt);
-                            } else if (strchr(stmt, '=')) {
-                                // Check if it's assignment (=) not comparison (==)
-                                print("[DEBUG] Found assignment: ");
-                                print(stmt);
-                                print("\n");
-                                char var_name[32];
-                                size_t name_len = c_extract_ident(stmt, var_name, sizeof(var_name));
-                                const char* p = stmt + name_len;
-                                while (*p && (*p == ' ' || *p == '\t')) p++;
-                                if (*p == '=' && *(p+1) != '=') {
-                                    p++;
-                                    while (*p && (*p == ' ' || *p == '\t')) p++;
-                                    char expr[128];
-                                    size_t expr_len = 0;
-                                    while (*p && *p != ';' && expr_len < sizeof(expr) - 1) {
-                                        expr[expr_len++] = *p++;
-                                    }
-                                    expr[expr_len] = '\0';
-                                    print("[DEBUG] Assignment var=");
-                                    print(var_name);
-                                    print(" expr=");
-                                    print(expr);
-                                    print("\n");
-                                    c_variable_t* var = c_get_var(&interp, var_name);
-                                    if (var) {
-                                        int32_t val = 0;
-                                        if (c_eval_expr(&interp, expr, &val)) {
-                                            var->value = val;
-                                            print("[DEBUG] Assigned ");
-                                            print(var_name);
-                                            print("=");
-                                            print_int(val);
-                                            print("\n");
-                                        } else {
-                                            print("[DEBUG] Failed to eval expr\n");
-                                        }
-                                    } else {
-                                        print("[DEBUG] Variable not found\n");
-                                    }
-                                }
-                            }
+                            if (!*stmt || stmt[0] == '#' || strcmp(stmt, "{") == 0 || strcmp(stmt, "}") == 0) continue;
+                            exec_statement(&interp, stmt);
                         }
                         iterations++;
                     }
@@ -980,15 +1016,8 @@ static void run_c_script(const uint8_t* data, size_t size) {
                             strncpy(stmt_copy, lines[body_line], sizeof(stmt_copy) - 1);
                             stmt_copy[sizeof(stmt_copy) - 1] = '\0';
                             char* stmt = trim_in_place(stmt_copy);
-                            if (!*stmt || stmt[0] == '#') continue;
-                            
-                            if (starts_with(stmt, "printf(")) {
-                                exec_printf(&interp, stmt);
-                            } else if (starts_with(stmt, "puts(")) {
-                                exec_puts(&interp, stmt);
-                            } else if (starts_with(stmt, "echo(")) {
-                                exec_puts(&interp, stmt);
-                            }
+                            if (!*stmt || stmt[0] == '#' || strcmp(stmt, "{") == 0 || strcmp(stmt, "}") == 0) continue;
+                            exec_statement(&interp, stmt);
                         }
                     }
                     line_idx = body_end;
@@ -1308,7 +1337,7 @@ void execute_command(const char* command) {
         const char* input_c = "#include <stdio.h>\nint main() {\n    int num;\n    puts(\"Enter a number:\");\n    scanf(\"%d\", &num);\n    printf(\"You entered: %d\\n\", num);\n    if (num > 0) {\n        puts(\"Positive!\");\n    } else {\n        puts(\"Not positive\");\n    }\n    return 0;\n}";
         create_or_update_example("input.c", input_c, false);
         
-        const char* count_c = "#include <stdio.h>\nint main() {\n    int x = 0;\n    while (x < 3) {\n        printf(\"x=%d\\n\", x);\n        x = x + 1;\n        printf(\"after x=%d\\n\", x);\n    }\n    puts(\"Done!\");\n    return 0;\n}";
+        const char* count_c = "#include <stdio.h>\nint main() {\n    int x = 0;\n    while (x < 3) {\n        printf(\"x=%d\\n\", x);\n        x = x + 1;\n    }\n    puts(\"Done!\");\n    return 0;\n}";
         create_or_update_example("count.c", count_c, false);
         
         print("\nExamples created! Try:\n");
