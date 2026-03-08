@@ -1,78 +1,109 @@
-﻿#include "include/keyboard.h"
+﻿/**
+ * @file keyboard.c
+ * @brief PS/2 Keyboard Driver with Multi-Layout Support
+ * 
+ * Implements PS/2 keyboard input handling for Vision OS with support
+ * for multiple international keyboard layouts (US, Italian, French, German, Spanish).
+ * Includes scancode translation, modifier key handling, and UTF-8 support.
+ */
+
+#include "include/keyboard.h"
 #include "include/terminal.h"
 #include "include/string.h"
-#include "include/utf8.h" // Assuming this header provides uint32_t and related types
+#include "include/utf8.h"
 
-#define KEYBOARD_DATA_PORT 0x60
-#define KEYBOARD_STATUS_PORT 0x64
+// PS/2 keyboard port definitions
+#define KEYBOARD_DATA_PORT 0x60     ///< Data port for keyboard input
+#define KEYBOARD_STATUS_PORT 0x64   ///< Status port for keyboard controller
 
-#define LCTRL   0x1D    // Left Control scancode
-#define RCTRL   0x1D    // Right Control scancode
+// Key codes for modifier keys
+#define LCTRL   0x1D    ///< Left Control scancode
+#define RCTRL   0x1D    ///< Right Control scancode
 
-// Layout attuale
+// Current active keyboard layout
 static keyboard_layout_t current_layout = KB_LAYOUT_IT;
+static bool altgr_pressed = false;
 
-static bool ctrl_pressed = false;
+static char scancode_to_altgr_ascii(uint8_t scancode) {
+    if (current_layout == KB_LAYOUT_IT) {
+        switch (scancode) {
+            case 0x27: return '@';  // AltGr + ò
+            case 0x1A: return '[';  // AltGr + è
+            case 0x1B: return ']';  // AltGr + +
+            case 0x0C: return '{';  // AltGr + ì
+            case 0x0D: return '}';  // AltGr + ^
+            case 0x2B: return '#';  // AltGr + ù
+            case 0x29: return '\\'; // AltGr + backslash key
+            case 0x35: return '|';  // AltGr + -
+            default: return 0;
+        }
+    }
 
-// Tabella di mappatura UTF-8 per layout internazionali
+    return 0;
+}
+
+/**
+ * @brief UTF-8 codepoint mapping entry
+ * Maps PS/2 scancodes to Unicode codepoints for special characters
+ */
 typedef struct {
-    uint8_t scancode;
-    uint32_t codepoint;  // Unicode codepoint
+    uint8_t scancode;       ///< PS/2 scancode
+    uint32_t codepoint;     ///< Unicode codepoint
 } utf8_mapping_t;
 
-// Mappature UTF-8 per il layout italiano
+// UTF-8 mappings for Italian keyboard layout
 static const utf8_mapping_t it_utf8_mappings[] = {
-    {0x27, 0x00E8},  // è (e con accento grave)
-    {0x28, 0x00F9},  // ù (u con accento grave)
-    {0x1A, 0x00E9},  // é (e con accento acuto)
-    {0x1B, 0x00EC},  // ì (i con accento grave)
-    {0x2B, 0x00F2},  // ò (o con accento grave)
-    {0x1E, 0x00E0},  // à (a con accento grave)
-    {0x00, 0x00}     // fine della tabella
+    {0x27, 0x00F2},  // ò (o with grave) - scancode 0x27
+    {0x28, 0x00E0},  // à (a with grave) - scancode 0x28
+    {0x1A, 0x00E8},  // è (e with grave) - scancode 0x1A
+    {0x1B, 0x002B},  // + plus sign - scancode 0x1B
+    {0x2B, 0x00F9},  // ù (u with grave) - scancode 0x2B
+    {0x0C, 0x00EC},  // ì (i with grave) - scancode 0x0C
+    {0x00, 0x00}     // End of table
 };
 
-// Mappature UTF-8 per il layout francese
+// UTF-8 mappings for French keyboard layout
 static const utf8_mapping_t fr_utf8_mappings[] = {
-    {0x28, 0x00E7},  // ç (c cediglia)
-    {0x1A, 0x00E9},  // é (e con accento acuto)
-    {0x1B, 0x00E8},  // è (e con accento grave)
-    {0x2B, 0x00E0},  // à (a con accento grave)
-    {0x0C, 0x00F9},  // ù (u con accento grave)
-    {0x00, 0x00}     // fine della tabella
+    {0x28, 0x00E7},  // ç (c cedilla)
+    {0x1A, 0x00E9},  // é (e with acute)
+    {0x1B, 0x00E8},  // è (e with grave)
+    {0x2B, 0x00E0},  // à (a with grave)
+    {0x0C, 0x00F9},  // ù (u with grave)
+    {0x00, 0x00}     // End of table
 };
 
-// Mappature UTF-8 per il layout tedesco
+// UTF-8 mappings for German keyboard layout
 static const utf8_mapping_t de_utf8_mappings[] = {
     {0x27, 0x00E4},  // ä (a umlaut)
     {0x28, 0x00F6},  // ö (o umlaut)
     {0x1A, 0x00FC},  // ü (u umlaut)
     {0x2B, 0x00DF},  // ß (eszett)
-    {0x00, 0x00}     // fine della tabella
+    {0x00, 0x00}     // End of table
 };
 
-// Mappature UTF-8 per il layout spagnolo
+// UTF-8 mappings for Spanish keyboard layout
 static const utf8_mapping_t es_utf8_mappings[] = {
     {0x28, 0x00F1},  // ñ (n tilde)
-    {0x1A, 0x00E9},  // é (e con accento acuto)
-    {0x1B, 0x00ED},  // í (i con accento acuto)
-    {0x2B, 0x00F3},  // ó (o con accento acuto)
-    {0x0C, 0x00FA},  // ú (u con accento acuto)
-    {0x00, 0x00}     // fine della tabella
+    {0x1A, 0x00E9},  // é (e with acute)
+    {0x1B, 0x00ED},  // í (i with acute)
+    {0x2B, 0x00F3},  // ó (o with acute)
+    {0x0C, 0x00FA},  // ú (u with acute)
+    {0x00, 0x00}     // End of table
 };
 
-// Stato dei modificatori
+// Keyboard modifier states
 static key_modifiers_t modifiers = {false, false, false, false};
 
-// Nomi dei layout
+// Layout name lookup table
 static const char* layout_names[KB_LAYOUT_COUNT] = {
-    "us",  // US - Inglese USA
-    "it",  // IT - Italiano
-    "fr",  // FR - Francese
-    "de",  // DE - Tedesco
-    "es"   // ES - Spagnolo
+    "us",  // US - English United States
+    "it",  // IT - Italian
+    "fr",  // FR - French
+    "de",  // DE - German
+    "es"   // ES - Spanish
 };
 
-// Layout di tastiera US standard (QWERTY)
+// US QWERTY layout - normal keys
 static const char us_layout_normal[128] = {
     0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b', '\t',
     'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0,
@@ -98,9 +129,9 @@ static const char us_layout_shift[128] = {
 
 // Layout IT senza modificatori - CORRETTO
 static const char it_layout_normal[128] = {
-    0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', 'i', '\b', '\t',
-    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 'e', '+', '\n', 0,
-    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'o', 'a', '\\', 0, 'u',  // 'a' anziché '\'' nella posizione 40
+    0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', 0, '\b', '\t',
+    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 0, 0, '\n', 0,
+    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 0, 0, '\\', 0, 0,
     'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' ', 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -111,8 +142,8 @@ static const char it_layout_normal[128] = {
 // Layout IT con SHIFT - CORRETTO 
 static const char it_layout_shift[128] = {
     0, 27, '!', '"', 0xA3, '$', '%', '&', '/', '(', ')', '=', '?', '^', '\b', '\t',
-    'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 'E', '*', '\n', 0,
-    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'O', 'A', '|', 0, 'U',  // 'A' anziché '"' nella posizione 40
+    'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 0, '*', '\n', 0,
+    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 0, 0, '|', 0, 0,
     'Z', 'X', 'C', 'V', 'B', 'N', 'M', ';', ':', '_', 0, '*', 0, ' ', 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -193,45 +224,76 @@ static const char es_layout_shift[128] = {
 };
 
 
-// Imposta il layout della tastiera
+/**
+ * @brief Set active keyboard layout
+ * Changes which keyboard layout is used for scancode translation
+ * 
+ * @param layout Keyboard layout to activate
+ * @return true if layout is valid, false otherwise
+ */
 bool keyboard_set_layout(keyboard_layout_t layout) {
     if (layout >= KB_LAYOUT_COUNT)
-    return false;
+        return false;
     
     current_layout = layout;
     return true;
 }
 
-// Ottieni il layout attuale
+/**
+ * @brief Get current active keyboard layout
+ * @return Currently active layout identifier
+ */
 keyboard_layout_t keyboard_get_current_layout(void) {
     return current_layout;
 }
 
-// Ottieni il nome del layout specificato
+/**
+ * @brief Get human-readable name of keyboard layout
+ * @param layout Keyboard layout identifier
+ * @return Pointer to layout name string (e.g., "us", "it", "fr")
+ */
 const char* keyboard_get_layout_name(keyboard_layout_t layout) {
     if (layout >= KB_LAYOUT_COUNT)
-    return "sconosciuto";
+        return "unknown";
     
     return layout_names[layout];
 }
 
-// Legge un byte da una porta I/O
+/**
+ * @brief Read byte from I/O port (x86 inb instruction)
+ * Low-level port I/O for keyboard controller access
+ * 
+ * @param port I/O port address to read from
+ * @return Byte value read from port
+ */
 uint8_t inb(uint16_t port) {
     uint8_t ret;
     __asm__ volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
     return ret;
 }
 
-// Scrive un byte su una porta I/O
+/**
+ * @brief Write byte to I/O port (x86 outb instruction)
+ * Low-level port I/O for keyboard controller control
+ * 
+ * @param port I/O port address to write to
+ * @param val Byte value to write to port
+ */
 void outb(uint16_t port, uint8_t val) {
     __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
-// Ottieni il codepoint UTF-8 in base allo scancode e al layout corrente
+/**
+ * @brief Get UTF-8 codepoint for scancode
+ * Maps special characters (accented, umlauts, etc) to Unicode codepoints
+ * 
+ * @param scancode PS/2 scancode to lookup
+ * @return Unicode codepoint or 0 if not a special character
+ */
 uint32_t get_utf8_codepoint(uint8_t scancode) {
     const utf8_mapping_t* mappings = NULL;
     
-    // Seleziona la tabella di mappatura in base al layout corrente
+    // Select mapping table based on current layout
     switch (current_layout) {
         case KB_LAYOUT_IT:
         mappings = it_utf8_mappings;
@@ -262,143 +324,178 @@ uint32_t get_utf8_codepoint(uint8_t scancode) {
 }
 
 
-// Gestisce gli scancodes delle combinazioni di tasti speciali e modificatori
+/**
+ * @brief Handle special key combinations and modifier keys
+ * Processes Shift, Ctrl, Alt, Caps Lock, and Ctrl+Alt+L layout switching
+ * 
+ * @param scancode PS/2 key scancode
+ * @param is_keydown true if key is pressed, false if released
+ */
 void handle_special_keys(uint8_t scancode, bool is_keydown) {
     switch (scancode) {
         case 0x2A:  // LEFT_SHIFT
         case 0x36:  // RIGHT_SHIFT
-        modifiers.shift_pressed = is_keydown;
-        break;
+            modifiers.shift_pressed = is_keydown;
+            break;
         case 0x1D:  // CTRL
-        modifiers.ctrl_pressed = is_keydown;
-        break;
+            modifiers.ctrl_pressed = is_keydown;
+            break;
         case 0x38:  // ALT
-        modifiers.alt_pressed = is_keydown;
-        break;
+            modifiers.alt_pressed = is_keydown;
+            break;
         case 0x3A:  // CAPS_LOCK
-        if (is_keydown) {
-            // Toggle caps lock solo alla pressione, non al rilascio
-            modifiers.caps_lock = !modifiers.caps_lock;
-        }
-        break;
-        case 0x26:  // L key (per combinazione Ctrl+Alt+L per cambiare layout)
-        if (is_keydown && modifiers.ctrl_pressed && modifiers.alt_pressed) {
-            // Cambia layout ciclicamente
-            keyboard_layout_t next_layout = (current_layout + 1) % KB_LAYOUT_COUNT;
-            keyboard_set_layout(next_layout);
-            
-            // In un sistema reale, qui potremmo mostrare un messaggio all'utente
-            const char* layout_name = keyboard_get_layout_name(next_layout);
-            terminal_putchar('\n');
-            print("Layout tastiera cambiato a: ");
-            print(layout_name);
-            terminal_putchar('\n');
-        }
-        break;
+            if (is_keydown) {
+                // Toggle caps lock on key press, not release
+                modifiers.caps_lock = !modifiers.caps_lock;
+            }
+            break;
+        case 0x26:  // L key (for Ctrl+Alt+L layout cycling)
+            if (is_keydown && modifiers.ctrl_pressed && modifiers.alt_pressed) {
+                // Cycle to next layout
+                keyboard_layout_t next_layout = (current_layout + 1) % KB_LAYOUT_COUNT;
+                keyboard_set_layout(next_layout);
+                
+                // Display layout change notification
+                terminal_putchar('\n');
+                print("Keyboard layout changed to: ");
+                print(keyboard_get_layout_name(next_layout));
+                terminal_putchar('\n');
+                print("> ");
+            }
+            break;
     }
 }
 
-// Converte uno scancode nel carattere corrispondente usando il layout attuale
+/**
+ * @brief Convert PS/2 scancode to ASCII using current layout
+ * Handles shift, caps lock, and multi-layout support
+ * 
+ * @param scancode PS/2 key scancode
+ * @return ASCII character or 0 if not a printable character
+ */
 char scancode_to_ascii(uint8_t scancode) {
-    // Verifica se è un carattere valido
-    // Verifica se è un carattere valido
+    // Verify valid scancode range
     if (scancode >= 128)
-    return 0;
-    
-    // Determina se usare il layout normale o shift in base ai modificatori
-    bool use_shift = modifiers.shift_pressed ^ modifiers.caps_lock;
-    
-    // CASO SPECIALE: Gestione del conflitto per il tasto 'a' nel layout italiano
-    // Se il layout è italiano e scancode è 0x1E (tasto 'a')
-    if (current_layout == KB_LAYOUT_IT && scancode == 0x1E) {
-        // Se Alt è premuto, trattiamo come 'à' (carattere UTF-8)
-        if (modifiers.alt_pressed) {
-            return use_shift ? 'A' : 'a';  // Semplificazione: torniamo solo a/A per ora
-        } else {
-            // Altrimenti, è una normale 'a/A'
-            return use_shift ? 'A' : 'a';
+        return 0;
+
+    // AltGr combinations take precedence for symbols
+    if (altgr_pressed) {
+        char altgr_char = scancode_to_altgr_ascii(scancode);
+        if (altgr_char != 0) {
+            return altgr_char;
         }
     }
     
+    // Determine if using shifted layout
+    bool use_shift = modifiers.shift_pressed ^ modifiers.caps_lock;
     
-    // Verifica se il carattere è un carattere UTF-8 speciale per il layout corrente
-    // Note: This function is named scancode_to_ascii but attempts UTF-8 mapping.
-    // The current implementation just returns '?' for UTF-8 codepoints.
-    // A proper implementation would convert the codepoint to a UTF-8 byte sequence.
-    uint32_t codepoint = get_utf8_codepoint(scancode);
-    if (codepoint != 0) {
-        // Semplice approssimazione ASCII dei caratteri speciali
-        // Normally richiederebbe conversione UTF-8 completa
-        // Returning '?' as a placeholder for non-ASCII characters.
-        return '?';
-    }
-    
-    // Seleziona il layout corretto in base al layout attuale e a shift
+    // Select appropriate layout table
     const char* layout;
     switch (current_layout) {
         case KB_LAYOUT_US:
-        layout = use_shift ? us_layout_shift : us_layout_normal;
-        break;
+            layout = use_shift ? us_layout_shift : us_layout_normal;
+            break;
         case KB_LAYOUT_IT:
-        layout = use_shift ? it_layout_shift : it_layout_normal;
-        break;
+            layout = use_shift ? it_layout_shift : it_layout_normal;
+            break;
         case KB_LAYOUT_FR:
-        layout = use_shift ? fr_layout_shift : fr_layout_normal;
-        break;
+            layout = use_shift ? fr_layout_shift : fr_layout_normal;
+            break;
         case KB_LAYOUT_DE:
-        layout = use_shift ? de_layout_shift : de_layout_normal;
-        break;
+            layout = use_shift ? de_layout_shift : de_layout_normal;
+            break;
         case KB_LAYOUT_ES:
-        layout = use_shift ? es_layout_shift : es_layout_normal;
-        break;
+            layout = use_shift ? es_layout_shift : es_layout_normal;
+            break;
         default:
-        layout = use_shift ? us_layout_shift : us_layout_normal;
+            layout = use_shift ? us_layout_shift : us_layout_normal;
     }
     
-    return layout[scancode];
+    // Get character from layout table
+    char c = layout[scancode];
+    
+    // If layout returns 0, check for UTF-8 special characters
+    if (c == 0) {
+        uint32_t codepoint = get_utf8_codepoint(scancode);
+        if (codepoint != 0) {
+            // Convert Unicode codepoint to Code Page 437 character
+            c = map_unicode_to_ascii(codepoint);
+        }
+    }
+    
+    return c;
 }
 
-// Legge un character dalla tastiera (PS/2)
+/**
+ * @brief Read a key from keyboard (blocking)
+ * Waits for PS/2 keyboard input and returns converted ASCII character
+ * 
+ * @return ASCII character from keyboard
+ */
 char read_key(void) {
     uint8_t scancode;
     char c;
     
     do {
-        // Verifica se il buffer della tastiera ha dati
+        // Check if keyboard buffer has data
         if ((inb(0x64) & 1) == 0) {
-            // No data, pause briefly to avoid busy-waiting excessively
+            // No data - wait briefly
             __asm__ volatile ("pause");
             continue;
         }
         
-        // Leggi il scancode
+        // Read scancode from keyboard
         scancode = inb(0x60);
         
-        // Determina se è un rilascio di tasto (bit 7 attivo)
+        // Handle extended scancodes (E0 prefix for arrow keys, etc.)
+        if (scancode == 0xE0) {
+            // Wait for next byte
+            while ((inb(0x64) & 1) == 0) {
+                __asm__ volatile ("pause");
+            }
+            uint8_t extended = inb(0x60);
+            
+            // Only process key presses (not releases)
+            if (!(extended & 0x80)) {
+                uint8_t clean_extended = extended & 0x7F;
+                switch (clean_extended) {
+                    case 0x48: return KEY_ARROW_UP;
+                    case 0x50: return KEY_ARROW_DOWN;
+                    case 0x4B: return KEY_ARROW_LEFT;
+                    case 0x4D: return KEY_ARROW_RIGHT;
+                    default: continue;
+                }
+            }
+            continue;
+        }
+        
+        // Determine if key is pressed (bit 7 inactive) or released
         bool is_keydown = !(scancode & 0x80);
         uint8_t clean_scancode = scancode & 0x7F;
         
-        // Gestisci i tasti modificatori
+        // Handle modifier keys
         handle_special_keys(clean_scancode, is_keydown);
         
-        // If it's a key release or a special key handled by handle_special_keys
-        // (which returns true if it handled the key), continue the loop.
-        // handle_special_keys doesn't return bool in the PS/2 version,
-        // so we just check if it's a keydown and if scancode_to_ascii returns a printable char.
+        // Skip key releases - only process key presses
         if (!is_keydown)
-        continue;
+            continue;
         
-        // Convert scancode to ASCII/char using the current layout
+        // Convert scan code to ASCII/character
         c = scancode_to_ascii(clean_scancode);
         
-        // If it's a valid character (non-zero), return it
-        // Note: scancode_to_ascii might return '?' for UTF-8 chars.
-        // If it returns 0, it means no mapping was found for this scancode
-        // in the selected layout (e.g., function keys, numpad keys without numlock, etc.)
-        if (c != 0)
-        return c;
-        
-    } while (1); // Loop indefinitely until a printable character is found
+        // Return if valid printable character
+        if (c != 0) {
+            // Handle Ctrl+ combinations for editor shortcuts
+            if (modifiers.ctrl_pressed && c >= 'a' && c <= 'z') {
+                return CTRL_KEY(c);
+            }
+            if (modifiers.ctrl_pressed && c >= 'A' && c <= 'Z') {
+                return CTRL_KEY((char)(c - 'A' + 'a'));
+            }
+            return c;
+        }
+            
+    } while (1);  // Loop until printable character received
 }
 
 uint8_t keyboard_read_scancode(void) {
@@ -407,22 +504,34 @@ uint8_t keyboard_read_scancode(void) {
 }
 
 char keyboard_getchar(void) {
-    uint8_t scancode = keyboard_read_scancode();
-    
-    // Handle control keys
-    if (scancode == LCTRL || scancode == RCTRL) {
-        ctrl_pressed = true;
-        return 0;
+    while (1) {
+        uint8_t scancode = keyboard_read_scancode();
+
+        // Determine if key is pressed or released
+        bool is_keydown = !(scancode & 0x80);
+        uint8_t clean_scancode = scancode & 0x7F;
+
+        // Keep modifier state updated (Shift/Ctrl/Alt/Caps)
+        handle_special_keys(clean_scancode, is_keydown);
+
+        // Ignore key releases for character generation
+        if (!is_keydown) {
+            continue;
+        }
+
+        char c = scancode_to_ascii(clean_scancode);
+        if (c == 0) {
+            continue;
+        }
+
+        // Convert Ctrl+letter to control character for editor shortcuts
+        if (modifiers.ctrl_pressed && c >= 'a' && c <= 'z') {
+            return CTRL_KEY(c);
+        }
+        if (modifiers.ctrl_pressed && c >= 'A' && c <= 'Z') {
+            return CTRL_KEY((char)(c - 'A' + 'a'));
+        }
+
+        return c;
     }
-    if (scancode == (LCTRL | 0x80) || scancode == (RCTRL | 0x80)) {
-        ctrl_pressed = false;
-        return 0;
-    }
-    
-    char c = scancode_to_ascii(scancode);
-    if (ctrl_pressed && c >= 'a' && c <= 'z') {
-        return CTRL_KEY(c);
-    }
-    
-    return c;
 }

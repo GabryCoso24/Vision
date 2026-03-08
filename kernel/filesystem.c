@@ -1,16 +1,86 @@
+/**
+ * @file filesystem.c
+ * @brief Virtual Filesystem Implementation
+ * 
+ * In-memory tree-based filesystem with support for directories and files.
+ * Provides tree navigation, file I/O, and basic filesystem operations.
+ */
+
 #include <stddef.h>
 #include "include/filesystem.h"
 #include "include/terminal.h"
 #include "include/string.h"
 #include "include/kmalloc.h"
 
-
+/**< Root directory node */
 static fs_node_t* root_node = NULL;
+/**< Current working directory */
 static fs_node_t* current_directory = NULL;
+/**< Current path string */
 static char current_path[MAX_PATH_LENGTH] __attribute__((unused)) = "/";
 
+/**
+ * @brief Resolve user path to canonical absolute path
+ * Handles relative paths, '.', '..', and repeated '/'.
+ */
+static void fs_resolve_path(const char* input_path, char* resolved) {
+    char full_path[MAX_PATH_LENGTH];
+    char temp[MAX_PATH_LENGTH];
+    char components[32][MAX_FILENAME_LENGTH];
+    int component_count = 0;
 
-// Alloca un nuovo nodo
+    if (!input_path || !*input_path) {
+        strcpy(resolved, fs_get_current_path());
+        return;
+    }
+
+    if (input_path[0] == '/') {
+        strcpy(full_path, input_path);
+    } else {
+        strcpy(full_path, fs_get_current_path());
+        if (strcmp(full_path, "/") != 0) {
+            strcat(full_path, "/");
+        }
+        strcat(full_path, input_path);
+    }
+
+    strcpy(temp, full_path);
+    char* token = strtok(temp, "/");
+    while (token) {
+        if (strcmp(token, ".") == 0 || strcmp(token, "") == 0) {
+            // Skip current directory marker
+        } else if (strcmp(token, "..") == 0) {
+            if (component_count > 0) {
+                component_count--;
+            }
+        } else if (component_count < 32) {
+            strncpy(components[component_count], token, MAX_FILENAME_LENGTH - 1);
+            components[component_count][MAX_FILENAME_LENGTH - 1] = '\0';
+            component_count++;
+        }
+        token = strtok(NULL, "/");
+    }
+
+    if (component_count == 0) {
+        strcpy(resolved, "/");
+        return;
+    }
+
+    resolved[0] = '\0';
+    for (int i = 0; i < component_count; i++) {
+        strcat(resolved, "/");
+        strcat(resolved, components[i]);
+    }
+}
+
+/**
+ * @brief Create a new filesystem node
+ * Allocates and initializes a file or directory node
+ * 
+ * @param name Node name
+ * @param is_directory true for directory, false for file
+ * @return Pointer to new node or NULL if allocation failed
+ */
 static fs_node_t* create_node(const char* name, bool is_directory) {
     fs_node_t* node = (fs_node_t*)kmalloc(sizeof(fs_node_t));
     if (!node) return NULL;
@@ -21,8 +91,9 @@ static fs_node_t* create_node(const char* name, bool is_directory) {
     node->file.permissions = FS_PERM_READ | FS_PERM_WRITE;
     
     if (!is_directory) {
-        node->file.data = (uint8_t*)kmalloc(MAX_FILE_SIZE);
-        node->file.allocated_size = MAX_FILE_SIZE;
+        // Lazy allocation: allocate file buffer on first write
+        node->file.data = NULL;
+        node->file.allocated_size = 0;
     } else {
         node->file.data = NULL;
         node->file.allocated_size = 0;
@@ -35,53 +106,76 @@ static fs_node_t* create_node(const char* name, bool is_directory) {
     return node;
 }
 
+/**
+ * @brief Initialize filesystem with root directory
+ * Creates standard system directories (/bin, /etc, /home, /tmp)
+ */
 void fs_init(void) {
     root_node = create_node("/", true);
     current_directory = root_node;
     
-    // Crea directory di sistema base
+    // Create standard system directories
     fs_create_file("/bin", true);
     fs_create_file("/etc", true);
     fs_create_file("/home", true);
     fs_create_file("/tmp", true);
 }
 
+/**
+ * @brief Create a file or directory
+ * 
+ * @param path File/directory path
+ * @param is_directory true to create directory
+ * @return Pointer to created node or NULL if failed
+ */
 fs_node_t* fs_create_file(const char* path, bool is_directory) {
     char normalized_path[MAX_PATH_LENGTH];
-    strcpy(normalized_path, path);
-    fs_normalize_path(normalized_path);
+    fs_resolve_path(path, normalized_path);
     
-    // Verifica se il file esiste già
+    // Check if already exists
     if (fs_path_exists(normalized_path)) {
         return NULL;
     }
     
-    // Trova il percorso padre
+    // Find parent path
     char parent_path[MAX_PATH_LENGTH];
     char filename[MAX_FILENAME_LENGTH];
     
-    // Estrai il nome del file dal percorso
-    const char* last_slash = strchr(normalized_path, '/');
-    if (!last_slash) {
-        strcpy(filename, normalized_path);
-        strcpy(parent_path, fs_get_current_path());
+    if (strcmp(normalized_path, "/") == 0) {
+        return NULL;
+    }
+
+    // Extract filename from absolute path using the last '/'
+    int last_slash_index = -1;
+    for (int i = 0; normalized_path[i] != '\0'; i++) {
+        if (normalized_path[i] == '/') {
+            last_slash_index = i;
+        }
+    }
+
+    if (last_slash_index < 0 || normalized_path[last_slash_index + 1] == '\0') {
+        return NULL;
+    }
+
+    strcpy(filename, &normalized_path[last_slash_index + 1]);
+    if (last_slash_index == 0) {
+        strcpy(parent_path, "/");
     } else {
-        strcpy(filename, last_slash + 1);
-        strncpy(parent_path, normalized_path, last_slash - normalized_path);
-        parent_path[last_slash - normalized_path] = '\0';
+        strncpy(parent_path, normalized_path, (size_t)last_slash_index);
+        parent_path[last_slash_index] = '\0';
     }
     
-    // Trova il nodo padre
+    // Find parent node
     fs_node_t* parent = fs_open(parent_path);
     if (!parent || !parent->file.is_directory) {
         return NULL;
     }
     
-    // Crea il nuovo nodo
+    // Create new node
     fs_node_t* new_node = create_node(filename, is_directory);
     if (!new_node) return NULL;
     
-    // Collega il nuovo nodo
+    // Link new node to parent
     new_node->parent = parent;
     if (!parent->children) {
         parent->children = new_node;
@@ -96,6 +190,13 @@ fs_node_t* fs_create_file(const char* path, bool is_directory) {
     return new_node;
 }
 
+/**
+ * @brief List directory contents
+ * Displays files and directories in ls-like format
+ * 
+ * @param path Directory path (NULL for current directory)
+ * @return true if successful
+ */
 bool fs_list_directory(const char* path) {
     fs_node_t* dir = path ? fs_open(path) : current_directory;
     if (!dir || !dir->file.is_directory) {
@@ -164,16 +265,24 @@ bool fs_path_exists(const char* path) {
 
 fs_node_t* fs_open(const char* path) {
     if (!path || !*path) return NULL;
+
+    char resolved_path[MAX_PATH_LENGTH];
+    fs_resolve_path(path, resolved_path);
     
     // Handle root directory
-    if (strcmp(path, "/") == 0) return root_node;
+    if (strcmp(resolved_path, "/") == 0) return root_node;
     
     // Start from root for absolute paths, or current directory for relative paths
-    fs_node_t* current = *path == '/' ? root_node : current_directory;
+    fs_node_t* current = root_node;
     
     char temp_path[MAX_PATH_LENGTH];
-    strcpy(temp_path, path);
-    if (*path == '/') temp_path[0] = '\0';
+    if (resolved_path[0] == '/') {
+        strncpy(temp_path, resolved_path + 1, MAX_PATH_LENGTH - 1);
+        temp_path[MAX_PATH_LENGTH - 1] = '\0';
+    } else {
+        strncpy(temp_path, resolved_path, MAX_PATH_LENGTH - 1);
+        temp_path[MAX_PATH_LENGTH - 1] = '\0';
+    }
     
     char* token = strtok(temp_path, "/");
     while (token) {
@@ -229,8 +338,24 @@ bool fs_write_file(const char* path, const uint8_t* data, size_t size) {
     if (!node || node->file.is_directory || size > MAX_FILE_SIZE) {
         return false;
     }
+
+    if (size > 0) {
+        if (!node->file.data || node->file.allocated_size < size) {
+            if (node->file.data) {
+                kfree(node->file.data);
+                node->file.data = NULL;
+                node->file.allocated_size = 0;
+            }
+
+            node->file.data = (uint8_t*)kmalloc(size);
+            if (!node->file.data) {
+                return false;
+            }
+            node->file.allocated_size = (uint32_t)size;
+        }
+        memcpy(node->file.data, data, size);
+    }
     
-    memcpy(node->file.data, data, size);
     node->file.size = size;
     return true;
 }
@@ -252,5 +377,49 @@ size_t fs_get_file_size(const char* path) {
         return 0;
     }
     return node->file.size;
+}
+
+/**
+ * @brief Delete a file or directory
+ * Removes node from filesystem tree and frees memory
+ * 
+ * @param path File/directory path to delete
+ * @return true if successful, false if not found or directory not empty
+ */
+bool fs_delete_file(const char* path) {
+    fs_node_t* node = fs_open(path);
+    if (!node || node == root_node) {
+        return false;
+    }
+    
+    // If directory, check if empty
+    if (node->file.is_directory && node->children) {
+        return false;
+    }
+    
+    // Remove from parent's children list
+    if (node->parent) {
+        if (node->parent->children == node) {
+            node->parent->children = node->next_sibling;
+        } else {
+            fs_node_t* sibling = node->parent->children;
+            while (sibling && sibling->next_sibling != node) {
+                sibling = sibling->next_sibling;
+            }
+            if (sibling) {
+                sibling->next_sibling = node->next_sibling;
+            }
+        }
+    }
+    
+    // Free file data if it's a file
+    if (!node->file.is_directory && node->file.data) {
+        kfree(node->file.data);
+    }
+    
+    // Free node itself
+    kfree(node);
+    
+    return true;
 }
 

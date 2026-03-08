@@ -53,27 +53,28 @@ uint32_t utf8_to_unicode(const unsigned char* utf8_char, int* bytes_read) {
     return codepoint;
 }
 
-// Mappa un codepoint Unicode al carattere ASCII più simile
+// Mappa un codepoint Unicode al carattere Code Page 437 (VGA text mode)
 char map_unicode_to_ascii(uint32_t codepoint) {
-    // Gestisci alcuni caratteri comuni con accenti
+    // Gestisci alcuni caratteri comuni con accenti usando Code Page 437
     switch (codepoint) {
-        // Lettere accentate
-        case 0x00E0: return 'a'; // à
-        case 0x00E8: return 'e'; // è
-        case 0x00E9: return 'e'; // é
-        case 0x00EC: return 'i'; // ì
-        case 0x00F2: return 'o'; // ò
-        case 0x00F9: return 'u'; // ù
+        // Lettere accentate italiane (Code Page 437)
+        case 0x00E0: return 0x85; // à (133)
+        case 0x00E8: return 0x8A; // è (138)
+        case 0x00E9: return 0x82; // é (130)
+        case 0x00EC: return 0x8D; // ì (141)
+        case 0x00F2: return 0x95; // ò (149)
+        case 0x00F9: return 0x97; // ù (151)
+        case 0x002B: return '+';  // + (43)
         
-        // Caratteri tedeschi
-        case 0x00E4: return 'a'; // ä
-        case 0x00F6: return 'o'; // ö
-        case 0x00FC: return 'u'; // ü
-        case 0x00DF: return 's'; // ß
+        // Caratteri tedeschi (Code Page 437)
+        case 0x00E4: return 0x84; // ä (132)
+        case 0x00F6: return 0x94; // ö (148)
+        case 0x00FC: return 0x81; // ü (129)
+        case 0x00DF: return 0xE1; // ß (225)
         
-        // Caratteri francesi/spagnoli
-        case 0x00E7: return 'c'; // ç
-        case 0x00F1: return 'n'; // ñ
+        // Caratteri francesi/spagnoli (Code Page 437)
+        case 0x00E7: return 0x87; // ç (135)
+        case 0x00F1: return 0xA4; // ñ (164)
         
         // Altri casi
         default:
